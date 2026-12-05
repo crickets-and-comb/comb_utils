@@ -131,3 +131,11 @@ Additional Notes
 ################
 
 You may want to override the request wait and timeout times or other parameters. See the :py:class:`comb_utils.lib.api_callers.BaseCaller` class for details on how to do this.
+
+Request timeouts are represented internally by a synthetic response whose
+``raise_for_status`` method raises
+:py:class:`comb_utils.lib.errors.RequestTimeout`, a subclass of
+``requests.exceptions.Timeout``. This keeps timeout retries in the same
+``_raise_for_status`` error-handling branch as HTTP errors. Tests should raise
+``requests.exceptions.Timeout`` from the mocked request call, or use
+``RequestTimeout`` when mocking ``raise_for_status`` directly.

@@ -18,6 +18,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 
+class _TimeoutResponse(requests.Response):
+    """Represent a request timeout in the response error-handling branch."""
+
+    @typechecked
+    def __init__(self, error: requests.exceptions.Timeout) -> None:
+        """Initialize the response with the original timeout."""
+        super().__init__()
+        self._error = error
+
+    @typechecked
+    def raise_for_status(self) -> None:
+        """Raise the custom timeout with the original error as its cause."""
+        raise errors.RequestTimeout(str(self._error)) from self._error
+
+
 class BaseCaller(ABC):
     """An abstract class for making API calls.
 
@@ -120,32 +135,29 @@ class BaseCaller(ABC):
         Wrapped separately to allow for recursive calls on rate limiting and timeout.
         """
         sleep(type(self)._wait_seconds)
-        try:
-            self._make_call()
-        except requests.exceptions.Timeout:
-            # Timeouts are raised by the request itself, before there is a response.
-            self._handle_timeout()
-            return
+        self._make_call()
         self._raise_for_status()
         self._parse_response()
 
     @typechecked
     def _make_call(self) -> None:
         """Make the API call."""
-        self._response = self._request_call(
-            url=self._url,
-            auth=HTTPBasicAuth(self._get_API_key(), ""),
-            timeout=self._timeout,
-            **self._call_kwargs,
-        )
+        try:
+            self._response = self._request_call(
+                url=self._url,
+                auth=HTTPBasicAuth(self._get_API_key(), ""),
+                timeout=self._timeout,
+                **self._call_kwargs,
+            )
+        except requests.exceptions.Timeout as error:
+            self._response = _TimeoutResponse(error)
 
     @typechecked
     def _raise_for_status(self) -> None:
         """Handle error responses.
 
         For 429 (rate limiting), increases wait time and recursively calls the API.
-        For timeout, increases timeout and recursively calls the API. (Kept for backward
-        compatibility; real request timeouts are raised and handled in `_call_api`.)
+        For timeout, increases timeout and recursively calls the API.
 
         Raises:
             requests.exceptions.HTTPError: For non-rate-limiting errors.
@@ -157,7 +169,7 @@ class BaseCaller(ABC):
                 self._handle_429()
             else:
                 self._handle_unknown_error(e=http_e)
-        except requests.exceptions.Timeout:
+        except errors.RequestTimeout:
             self._handle_timeout()
 
     @typechecked
