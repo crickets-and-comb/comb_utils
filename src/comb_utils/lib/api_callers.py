@@ -136,8 +136,10 @@ class BaseCaller(ABC):
         """
         sleep(type(self)._wait_seconds)
         self._make_call()
+        response = self._response
         self._raise_for_status()
-        self._parse_response()
+        if self._response is response:
+            self._parse_response()
 
     @typechecked
     def _make_call(self) -> None:

@@ -424,10 +424,11 @@ def test_request_timeout_response(
 
 
 @pytest.mark.parametrize("request_type", REQUEST_TYPES)
+@pytest.mark.parametrize("status_code", [200, 204])
 @typechecked
-def test_repeated_request_timeouts(request_type: RequestType) -> None:
+def test_repeated_request_timeouts(request_type: RequestType, status_code: int) -> None:
     """Route each timeout retry through status handling and keep the final response."""
-    response = Mock(status_code=200, **{"json.return_value": {"data": [1]}})
+    response = Mock(status_code=status_code, **{"json.return_value": {"data": [1]}})
     caller = _caller_factory(request_type)
     initial_timeout = caller._timeout
     with patch(
@@ -439,14 +440,17 @@ def test_repeated_request_timeouts(request_type: RequestType) -> None:
         ],
     ) as mock_request, patch.object(
         caller, "_raise_for_status", wraps=caller._raise_for_status
-    ) as spy_raise_for_status, patch(
+    ) as spy_raise_for_status, patch.object(
+        caller, "_parse_response", wraps=caller._parse_response
+    ) as spy_parse_response, patch(
         "comb_utils.lib.api_callers.sleep"
     ):
         caller.call_api()
 
     assert spy_raise_for_status.call_count == 3
+    spy_parse_response.assert_called_once()
     assert caller._response is response
-    assert caller.response_json == {"data": [1]}
+    assert caller.response_json == ({"data": [1]} if status_code == 200 else {})
     assert [call.kwargs["timeout"] for call in mock_request.call_args_list] == [
         initial_timeout * RateLimits.WAIT_INCREASE_SCALAR**attempt for attempt in range(3)
     ]
