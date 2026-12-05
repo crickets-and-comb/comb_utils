@@ -126,17 +126,26 @@ def test_key_call(request_type: RequestType) -> None:
             nullcontext(),
         ),
         (
-            # Legacy: Timeout from raise_for_status is still handled.
             [
                 {
                     "json.return_value": {},
                     "status_code": 598,
-                    "raise_for_status.side_effect": requests.exceptions.Timeout,
+                    "raise_for_status.side_effect": errors.RequestTimeout,
                 },
                 {"json.return_value": {"data": [9]}, "status_code": 200},
             ],
             {"data": [9]},
             nullcontext(),
+        ),
+        (
+            [
+                {
+                    "status_code": 598,
+                    "raise_for_status.side_effect": requests.exceptions.Timeout,
+                }
+            ],
+            None,
+            pytest.raises(requests.exceptions.Timeout),
         ),
         (
             [
@@ -377,6 +386,74 @@ def test_base_caller_timeout_adjusting(
         mock_caller.call_api()
 
         assert mock_caller.__class__._timeout == expected_timeout
+
+
+@pytest.mark.parametrize("request_type", REQUEST_TYPES)
+@pytest.mark.parametrize(
+    "timeout_type",
+    [
+        requests.exceptions.Timeout,
+        requests.exceptions.ConnectTimeout,
+        requests.exceptions.ReadTimeout,
+    ],
+)
+@pytest.mark.parametrize("has_previous_response", [False, True])
+@typechecked
+def test_request_timeout_response(
+    request_type: RequestType,
+    timeout_type: type[requests.exceptions.Timeout],
+    has_previous_response: bool,
+) -> None:
+    """Convert request timeouts to status errors without retaining stale responses."""
+    timeout = timeout_type("Request timed out")
+    caller = _caller_factory(request_type)
+    if has_previous_response:
+        caller._response = requests.Response()
+
+    with patch(f"requests.{request_type}", side_effect=timeout):
+        caller._make_call()
+
+    with pytest.raises(errors.RequestTimeout, match="Request timed out") as exc_info:
+        caller._response.raise_for_status()
+
+    assert isinstance(exc_info.value, requests.exceptions.Timeout)
+    assert exc_info.value.__cause__ is timeout
+    with patch.object(caller, "_handle_timeout") as mock_handle_timeout:
+        caller._raise_for_status()
+    mock_handle_timeout.assert_called_once()
+
+
+@pytest.mark.parametrize("request_type", REQUEST_TYPES)
+@pytest.mark.parametrize("status_code", [200, 204])
+@typechecked
+def test_repeated_request_timeouts(request_type: RequestType, status_code: int) -> None:
+    """Route each timeout retry through status handling and keep the final response."""
+    response = Mock(status_code=status_code, **{"json.return_value": {"data": [1]}})
+    caller = _caller_factory(request_type)
+    initial_timeout = caller._timeout
+    with patch(
+        f"requests.{request_type}",
+        side_effect=[
+            requests.exceptions.ConnectTimeout,
+            requests.exceptions.ReadTimeout,
+            response,
+        ],
+    ) as mock_request, patch.object(
+        caller, "_raise_for_status", wraps=caller._raise_for_status
+    ) as spy_raise_for_status, patch.object(
+        caller, "_parse_response", wraps=caller._parse_response
+    ) as spy_parse_response, patch(
+        "comb_utils.lib.api_callers.sleep"
+    ):
+        caller.call_api()
+
+    assert spy_raise_for_status.call_count == 3
+    spy_parse_response.assert_called_once()
+    assert caller._response is response
+    assert caller.response_json == ({"data": [1]} if status_code == 200 else {})
+    assert [call.kwargs["timeout"] for call in mock_request.call_args_list] == [
+        initial_timeout * RateLimits.WAIT_INCREASE_SCALAR**attempt for attempt in range(3)
+    ]
 
 
 @pytest.mark.parametrize(
