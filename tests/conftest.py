@@ -4,6 +4,18 @@ import os
 
 import pytest
 
+TEST_TYPE_MARKERS = ("unit", "integration", "e2e")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Register test type markers.
+
+    The shared `run-test` target points pytest at this repo's `pyproject.toml`, which
+    doesn't register them, so register them here, next to where they are applied.
+    """
+    for marker in TEST_TYPE_MARKERS:
+        config.addinivalue_line("markers", f"{marker}: {marker} tests.")
+
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Mark test types."""
